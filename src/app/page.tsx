@@ -1626,6 +1626,12 @@ export default function Home() {
           <div style={{ display: "flex", alignItems: "center", gap: "1.5rem" }}>
             <span style={{ color: "#71717a" }}>Built with Next.js & AI</span>
             <Link
+              href="/privacy"
+              style={{ color: "#a1a1aa", textDecoration: "none", fontWeight: 500 }}
+            >
+              Privacy Policy
+            </Link>
+            <Link
               href={user ? "/dashboard" : "/sign-up"}
               style={{ color: "#ffffff", textDecoration: "none", fontWeight: 500 }}
             >

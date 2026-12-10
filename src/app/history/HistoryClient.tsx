@@ -6,6 +6,7 @@ import { User as SupabaseUser } from "@supabase/supabase-js";
 import { useAuth } from "@/context/AuthContext";
 import { AppHeader } from "@/components/AppHeader";
 import { CustomSelect } from "@/components/CustomSelect";
+import { DatePicker } from "@/components/DatePicker";
 import { JobMetadata, JobMetadataPanel } from "@/components/JobMetadataPanel";
 import {
   useGetEmailStatsQuery,
@@ -40,8 +41,24 @@ import {
   List,
 } from "lucide-react";
 
-interface HistoryClientProps {
+export interface HistoryClientProps {
   user: SupabaseUser;
+}
+
+function getLocalDateIso(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getLocalDayRangeMs(dateIso: string): { start: number; end: number } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const [y, m, d] = dateIso.split("-").map(Number);
+  const start = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  const end = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  if (Number.isNaN(start) || Number.isNaN(end)) return null;
+  return { start, end };
 }
 
 interface TrackedEmail {
@@ -69,6 +86,10 @@ export function HistoryClient({ user }: HistoryClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "replied" | "opened" | "unread">("all");
   const [channelFilter, setChannelFilter] = useState<"all" | "email" | "dm" | "wellfound">("all");
+  const [dateFilter, setDateFilter] = useState<"all" | "today" | "last7" | "custom">("all");
+  const todayIso = getLocalDateIso(new Date());
+  const [fromDate, setFromDate] = useState<string>(todayIso);
+  const [toDate, setToDate] = useState<string>(todayIso);
   const [viewMode, setViewMode] = useState<"list" | "company" | "recruiter">("list");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [currentPage, setCurrentPage] = useState(1);
@@ -114,12 +135,15 @@ export function HistoryClient({ user }: HistoryClientProps) {
     }
   }, [syncEmailReplies, user.email]);
 
-  // Telemetry computations
-  const totalSent = emails.length;
-  const totalOpened = emails.filter((e) => e.opened_at).length;
-  const totalReplied = emails.filter((e) => e.reply_detected_at).length;
+  // Email-only tracking stats (DMs and Wellfound notes don't support open/reply tracking)
+  const emailOnlyRecords = emails.filter((e) => !e.channel || e.channel === "email");
+  const totalSent = emailOnlyRecords.length;
+  const totalOpened = emailOnlyRecords.filter((e) => e.opened_at).length;
+  const totalReplied = emailOnlyRecords.filter((e) => e.reply_detected_at).length;
   const openRatePercent = totalSent > 0 ? ((totalOpened / totalSent) * 100).toFixed(1) : "0.0";
   const replyRatePercent = totalSent > 0 ? ((totalReplied / totalSent) * 100).toFixed(1) : "0.0";
+  const totalJobsApplied = emails.length;
+  const otherApplicationsCount = totalJobsApplied - totalSent;
 
   // Helpers to derive Company and Recruiter names cleanly
   const resolveCompanyLabel = (e: TrackedEmail): string => {
@@ -148,25 +172,47 @@ export function HistoryClient({ user }: HistoryClientProps) {
     setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   };
 
-  // Filtered and searched outreach collection
-  const filteredEmails = useMemo(() => {
+  // Channel + Date + Search scoped records (so status tab counts reflect active filters)
+  const channelAndSearchRecords = useMemo(() => {
     let result = [...emails];
 
-    // Channel filter
     if (channelFilter !== "all") {
       result = result.filter((e) => (e.channel || "email") === channelFilter);
     }
 
-    // Status filter
-    if (statusFilter === "replied") {
-      result = result.filter((e) => Boolean(e.reply_detected_at));
-    } else if (statusFilter === "opened") {
-      result = result.filter((e) => Boolean(e.opened_at));
-    } else if (statusFilter === "unread") {
-      result = result.filter((e) => !e.opened_at && (e.channel || "email") === "email");
+    if (dateFilter === "today") {
+      const range = getLocalDayRangeMs(todayIso);
+      if (range) {
+        result = result.filter((e) => {
+          const ts = new Date(e.sent_at).getTime();
+          return !Number.isNaN(ts) && ts >= range.start && ts <= range.end;
+        });
+      }
+    } else if (dateFilter === "last7") {
+      const startDate = new Date();
+      startDate.setDate(startDate.getDate() - 6);
+      const startRange = getLocalDayRangeMs(getLocalDateIso(startDate));
+      const endRange = getLocalDayRangeMs(todayIso);
+      if (startRange && endRange) {
+        result = result.filter((e) => {
+          const ts = new Date(e.sent_at).getTime();
+          return !Number.isNaN(ts) && ts >= startRange.start && ts <= endRange.end;
+        });
+      }
+    } else if (dateFilter === "custom" && fromDate && toDate) {
+      const clampedFrom = fromDate > todayIso ? todayIso : fromDate;
+      const clampedTo = toDate > todayIso ? todayIso : toDate;
+      const effectiveFrom = clampedFrom <= clampedTo ? clampedFrom : clampedTo;
+      const startRange = getLocalDayRangeMs(effectiveFrom);
+      const endRange = getLocalDayRangeMs(clampedTo);
+      if (startRange && endRange) {
+        result = result.filter((e) => {
+          const ts = new Date(e.sent_at).getTime();
+          return !Number.isNaN(ts) && ts >= startRange.start && ts <= endRange.end;
+        });
+      }
     }
 
-    // Text search query (across subject, recipient, company, body, id)
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       result = result.filter(
@@ -181,7 +227,28 @@ export function HistoryClient({ user }: HistoryClientProps) {
       );
     }
 
-    // Sorting
+    return result;
+  }, [emails, channelFilter, dateFilter, fromDate, toDate, todayIso, searchQuery]);
+
+  const showEmailStatusTabs = channelFilter === "all" || channelFilter === "email";
+  const tabRepliedCount = channelAndSearchRecords.filter((e) => Boolean(e.reply_detected_at)).length;
+  const tabOpenedCount = channelAndSearchRecords.filter((e) => Boolean(e.opened_at)).length;
+  const tabUnreadCount = channelAndSearchRecords.filter(
+    (e) => !e.opened_at && (e.channel || "email") === "email"
+  ).length;
+
+  // Apply status filter & sorting
+  const filteredEmails = useMemo(() => {
+    let result = [...channelAndSearchRecords];
+
+    if (statusFilter === "replied") {
+      result = result.filter((e) => Boolean(e.reply_detected_at));
+    } else if (statusFilter === "opened") {
+      result = result.filter((e) => Boolean(e.opened_at));
+    } else if (statusFilter === "unread") {
+      result = result.filter((e) => !e.opened_at && (e.channel || "email") === "email");
+    }
+
     result.sort((a, b) => {
       const timeA = new Date(a.sent_at).getTime();
       const timeB = new Date(b.sent_at).getTime();
@@ -189,7 +256,7 @@ export function HistoryClient({ user }: HistoryClientProps) {
     });
 
     return result;
-  }, [emails, channelFilter, statusFilter, searchQuery, sortOrder]);
+  }, [channelAndSearchRecords, statusFilter, sortOrder]);
 
   // Group records by Company or Recruiter
   const groupedRecords = useMemo(() => {
@@ -258,10 +325,10 @@ export function HistoryClient({ user }: HistoryClientProps) {
           </div>
         </div>
 
-        {/* Quick Telemetry Summary Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+        {/* Quick Summary Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           <div className="p-4 rounded-xl bg-[#0c0d12] border border-white/[0.08]">
-            <span className="text-[11px] text-zinc-400 font-medium block">Total Dispatched</span>
+            <span className="text-[11px] text-zinc-400 font-medium block">Emails Dispatched</span>
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-semibold text-white">{totalSent}</span>
               <span className="text-[10px] text-zinc-500 font-mono">Gmail API</span>
@@ -279,6 +346,13 @@ export function HistoryClient({ user }: HistoryClientProps) {
             <div className="mt-1 flex items-baseline gap-2">
               <span className="text-xl font-semibold text-emerald-400">{totalReplied}</span>
               <span className="text-[10px] text-zinc-500 font-mono">{replyRatePercent}% reply rate</span>
+            </div>
+          </div>
+          <div className="p-4 rounded-xl bg-[#0c0d12] border border-white/[0.08]">
+            <span className="text-[11px] text-zinc-400 font-medium block">Total Jobs Applied</span>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="text-xl font-semibold text-amber-300">{totalJobsApplied}</span>
+              <span className="text-[10px] text-zinc-500 font-mono">{otherApplicationsCount} DM / Wellfound</span>
             </div>
           </div>
           <div className="p-4 rounded-xl bg-[#0c0d12] border border-white/[0.08]">
@@ -364,12 +438,36 @@ export function HistoryClient({ user }: HistoryClientProps) {
                 ariaLabel="Filter by channel"
                 icon={<Filter size={12} />}
                 value={channelFilter}
-                onChange={(val) => setChannelFilter(val as "all" | "email" | "dm" | "wellfound")}
+                onChange={(val) => {
+                  const next = val as "all" | "email" | "dm" | "wellfound";
+                  setChannelFilter(next);
+                  if (next === "dm" || next === "wellfound") {
+                    setStatusFilter("all");
+                  }
+                }}
                 options={[
                   { value: "all", label: "All Channels", description: "Email, DM & Wellfound" },
                   { value: "email", label: "Cold Email", description: "Sent via Gmail" },
                   { value: "dm", label: "LinkedIn / Twitter DM", description: "Copied DMs" },
                   { value: "wellfound", label: "Wellfound Note", description: "Startup notes" },
+                ]}
+              />
+
+              {/* Date Filter */}
+              <CustomSelect
+                ariaLabel="Filter by date"
+                icon={<Calendar size={12} />}
+                value={dateFilter}
+                onChange={(val) => {
+                  const next = val as "all" | "today" | "last7" | "custom";
+                  setDateFilter(next);
+                  setCurrentPage(1);
+                }}
+                options={[
+                  { value: "all", label: "All Dates", description: "Complete history" },
+                  { value: "today", label: "Today", description: "Jobs applied today" },
+                  { value: "last7", label: "Last 7 Days", description: "Past week" },
+                  { value: "custom", label: "Custom Range", description: "Pick start & end dates" },
                 ]}
               />
 
@@ -388,6 +486,63 @@ export function HistoryClient({ user }: HistoryClientProps) {
             </div>
           </div>
 
+          {/* Custom Date Range Picker Bar */}
+          {dateFilter === "custom" && (
+            <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-white/[0.05] text-xs">
+              <span className="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5">
+                <Calendar size={12} className="text-sky-400" />
+                <span>Date Range:</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-zinc-500">From</span>
+                <DatePicker
+                  label="From"
+                  value={fromDate}
+                  max={toDate && toDate <= todayIso ? toDate : todayIso}
+                  onChange={(raw) => {
+                    if (!raw) return;
+                    const clamped = raw > todayIso ? todayIso : raw;
+                    setFromDate(clamped);
+                    if (toDate && clamped > toDate) {
+                      setToDate(clamped);
+                    }
+                    setCurrentPage(1);
+                  }}
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-zinc-500">To</span>
+                <DatePicker
+                  label="To"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  max={todayIso}
+                  onChange={(raw) => {
+                    if (!raw) return;
+                    const clamped = raw > todayIso ? todayIso : raw;
+                    setToDate(clamped);
+                    if (fromDate && clamped < fromDate) {
+                      setFromDate(clamped);
+                    }
+                    setCurrentPage(1);
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFilter("all");
+                  setFromDate(todayIso);
+                  setToDate(todayIso);
+                  setCurrentPage(1);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           {/* Status Filter Tabs */}
           <div className="flex items-center justify-between pt-2 border-t border-white/[0.05] flex-wrap gap-2">
             <div className="flex items-center p-1 rounded-xl bg-white/[0.04] border border-white/10">
@@ -400,44 +555,48 @@ export function HistoryClient({ user }: HistoryClientProps) {
                     : "text-zinc-400 hover:text-white"
                 }`}
               >
-                All ({emails.length})
+                All ({channelAndSearchRecords.length})
               </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("replied")}
-                className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
-                  statusFilter === "replied"
-                    ? "bg-white text-black shadow-sm font-semibold"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                <MessageSquareReply size={12} className={statusFilter === "replied" ? "text-emerald-600" : "text-emerald-400"} />
-                <span>Replied ({totalReplied})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("opened")}
-                className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
-                  statusFilter === "opened"
-                    ? "bg-white text-black shadow-sm font-semibold"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                <Eye size={12} className={statusFilter === "opened" ? "text-sky-600" : "text-sky-400"} />
-                <span>Opened ({totalOpened})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("unread")}
-                className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
-                  statusFilter === "unread"
-                    ? "bg-white text-black shadow-sm font-semibold"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                <EyeOff size={12} className={statusFilter === "unread" ? "text-zinc-600" : "text-zinc-400"} />
-                <span>Unread Emails</span>
-              </button>
+              {showEmailStatusTabs && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("replied")}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
+                      statusFilter === "replied"
+                        ? "bg-white text-black shadow-sm font-semibold"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <MessageSquareReply size={12} className={statusFilter === "replied" ? "text-emerald-600" : "text-emerald-400"} />
+                    <span>Replied ({tabRepliedCount})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("opened")}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
+                      statusFilter === "opened"
+                        ? "bg-white text-black shadow-sm font-semibold"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <Eye size={12} className={statusFilter === "opened" ? "text-sky-600" : "text-sky-400"} />
+                    <span>Opened ({tabOpenedCount})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter("unread")}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-1 ${
+                      statusFilter === "unread"
+                        ? "bg-white text-black shadow-sm font-semibold"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <EyeOff size={12} className={statusFilter === "unread" ? "text-zinc-600" : "text-zinc-400"} />
+                    <span>Unread ({tabUnreadCount})</span>
+                  </button>
+                </>
+              )}
             </div>
 
             {viewMode !== "list" && (

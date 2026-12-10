@@ -55,6 +55,7 @@ interface TrackedEmail {
   recipient_email: string;
   subject: string;
   body?: string;
+  channel?: "email" | "dm" | "wellfound" | string;
   company_name?: string | null;
   recipient_name?: string | null;
   job_title?: string | null;
@@ -155,10 +156,15 @@ export function DashboardClient({ user }: DashboardClientProps) {
     }
   };
 
-  // Compute live open rates from real data
-  const totalSent = emails.length;
-  const totalOpened = emails.filter((e) => e.opened_at).length;
+  // Compute live email-only open & reply rates (DMs / Wellfound notes are logged separately)
+  const emailOnlyRecords = emails.filter((e) => !e.channel || e.channel === "email");
+  const totalSent = emailOnlyRecords.length;
+  const totalOpened = emailOnlyRecords.filter((e) => e.opened_at).length;
+  const totalReplied = emailOnlyRecords.filter((e) => e.reply_detected_at).length;
   const openRatePercent = totalSent > 0 ? ((totalOpened / totalSent) * 100).toFixed(1) : "0.0";
+  const replyRatePercent = totalSent > 0 ? ((totalReplied / totalSent) * 100).toFixed(1) : "0.0";
+  const totalJobsApplied = emails.length;
+  const otherApplicationsCount = totalJobsApplied - totalSent;
 
   // Production-grade mock records
   const recentCampaigns = [
@@ -308,17 +314,17 @@ export function DashboardClient({ user }: DashboardClientProps) {
 
           <div className="p-4 rounded-xl bg-[#0c0d12] border border-white/[0.08] flex flex-col justify-between">
             <div className="flex items-center justify-between text-zinc-400 text-xs">
-              <span className="font-medium">Verified Recipients</span>
+              <span className="font-medium">Total Jobs Applied</span>
               <Users size={15} className="text-zinc-500" />
             </div>
             <div className="my-3">
               <span className="text-2xl font-semibold text-white tracking-tight">
-                {new Set(emails.map((e) => e.recipient_email)).size}
+                {totalJobsApplied}
               </span>
-              <span className="text-xs text-zinc-500 ml-2">contacts reached</span>
+              <span className="text-xs text-zinc-500 ml-2">total applications</span>
             </div>
             <div className="text-[11px] text-zinc-400">
-              <span>Direct outreach pipeline</span>
+              <span>{totalSent} emails · {otherApplicationsCount} DM / Wellfound</span>
             </div>
           </div>
 
@@ -329,9 +335,9 @@ export function DashboardClient({ user }: DashboardClientProps) {
             </div>
             <div className="my-3">
               <span className="text-2xl font-semibold text-white tracking-tight">
-                {emails.filter((e) => e.reply_detected_at).length}
+                {totalReplied}
               </span>
-              <span className="text-xs text-zinc-500 ml-2">replies detected</span>
+              <span className="text-xs text-zinc-500 ml-2">{replyRatePercent}% reply rate</span>
             </div>
             <div className="text-[11px] text-zinc-400">
               <span>Automatic reply synchronization</span>

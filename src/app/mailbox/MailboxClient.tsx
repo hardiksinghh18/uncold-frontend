@@ -261,6 +261,7 @@ export function MailboxClient({ user }: MailboxClientProps) {
       let buffer = "";
       let accumulatedBody = "";
       let foundEmail = "";
+      let receivedDone = false;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -274,52 +275,59 @@ export function MailboxClient({ user }: MailboxClientProps) {
           const trimmed = eventStr.trim();
           if (!trimmed.startsWith("data:")) continue;
 
+          let data: any;
           try {
-            const data = JSON.parse(trimmed.slice(5).trim());
-
-            if (data.type === "meta") {
-              foundEmail = data.recipientEmail || "";
-              setRecipientEmail(foundEmail);
-              setSubject(data.subject || "");
-              setCompanyName(data.companyName || "");
-              setJobTitle(data.jobTitle || "");
-              setRecipientName(data.recipientName || "");
-              setJobMetadata(data.jobMetadata || null);
-              toast.loading("Writing your message...", { id: toastId });
-            } else if (data.type === "chunk" && data.text) {
-              accumulatedBody += data.text;
-              setBody(accumulatedBody);
-            } else if (data.type === "done") {
-              const cleaned = cleanBracketedPlaceholders(accumulatedBody, cachedProfile);
-              setBody(cleaned);
-              const teamMatch = cleaned.match(/^(?:Hi|Hello|Hey)\s+([A-Za-z0-9.&-]+(?:\s+[A-Za-z0-9.&-]+){0,2})\s+team\b/i);
-              if (teamMatch?.[1]) {
-                const bodyCompany = teamMatch[1].trim();
-                setCompanyName((prev) => prev || bodyCompany);
-                setJobMetadata((prev) =>
-                  prev
-                    ? { ...prev, companyName: prev.companyName || bodyCompany }
-                    : { companyName: bodyCompany }
-                );
-                setSubject((prev) =>
-                  prev && !prev.toLowerCase().includes(bodyCompany.toLowerCase()) && prev.includes("— Application")
-                    ? prev.replace("— Application", `for ${bodyCompany}`)
-                    : prev
-                );
-              }
-              toast.success(
-                foundEmail
-                  ? `Message ready! Recruiter email (${foundEmail}) found.`
-                  : "Message ready! Review and send or copy.",
-                { id: toastId }
-              );
-            } else if (data.type === "error") {
-              throw new Error(data.error || "Streaming error encountered.");
-            }
+            data = JSON.parse(trimmed.slice(5).trim());
           } catch (jsonErr) {
             console.warn("Stream chunk parse notice:", jsonErr);
+            continue;
+          }
+
+          if (data.type === "meta") {
+            foundEmail = data.recipientEmail || "";
+            setRecipientEmail(foundEmail);
+            setSubject(data.subject || "");
+            setCompanyName(data.companyName || "");
+            setJobTitle(data.jobTitle || "");
+            setRecipientName(data.recipientName || "");
+            setJobMetadata(data.jobMetadata || null);
+            toast.loading("Writing your message...", { id: toastId });
+          } else if (data.type === "chunk" && data.text) {
+            accumulatedBody += data.text;
+            setBody(accumulatedBody);
+          } else if (data.type === "done") {
+            receivedDone = true;
+            const cleaned = cleanBracketedPlaceholders(accumulatedBody, cachedProfile);
+            setBody(cleaned);
+            const teamMatch = cleaned.match(/^(?:Hi|Hello|Hey)\s+([A-Za-z0-9.&-]+(?:\s+[A-Za-z0-9.&-]+){0,2})\s+team\b/i);
+            if (teamMatch?.[1]) {
+              const bodyCompany = teamMatch[1].trim();
+              setCompanyName((prev) => prev || bodyCompany);
+              setJobMetadata((prev) =>
+                prev
+                  ? { ...prev, companyName: prev.companyName || bodyCompany }
+                  : { companyName: bodyCompany }
+              );
+              setSubject((prev) =>
+                prev && !prev.toLowerCase().includes(bodyCompany.toLowerCase()) && prev.includes("— Application")
+                  ? prev.replace("— Application", `for ${bodyCompany}`)
+                  : prev
+              );
+            }
+            toast.success(
+              foundEmail
+                ? `Message ready! Recruiter email (${foundEmail}) found.`
+                : "Message ready! Review and send or copy.",
+              { id: toastId }
+            );
+          } else if (data.type === "error") {
+            throw new Error(data.error || "Streaming error encountered.");
           }
         }
+      }
+
+      if (!receivedDone) {
+        throw new Error("Stream ended before response completed.");
       }
     } catch (err: any) {
       console.warn("Streaming attempt encountered error, falling back to unary:", err);
@@ -502,6 +510,7 @@ export function MailboxClient({ user }: MailboxClientProps) {
                     { value: "direct & punchy", label: "Tone: Direct & Punchy", description: "Short, high-signal" },
                     { value: "value-first", label: "Tone: Value-First", description: "Leads with impact" },
                     { value: "enthusiastic", label: "Tone: Enthusiastic", description: "Warm & energetic" },
+                    { value: "developer's favourite", label: "Tone: Developer's Favourite", description: "Time-respectful + top 3 wins" },
                   ]}
                 />
               </div>
