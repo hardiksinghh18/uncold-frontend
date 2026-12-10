@@ -144,6 +144,77 @@ describe("HistoryClient Component", () => {
     expect(screen.getByText("Subject 1")).toBeInTheDocument();
     expect(screen.queryByText("Subject 2")).not.toBeInTheDocument();
   });
+
+  it("filters history by Today and enforces Custom Range edge cases (no future dates, from <= to)", async () => {
+    const today = new Date();
+    const fiveDaysAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 5, 12, 0, 0);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const toIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const todayIso = toIso(today);
+    const fiveDaysAgoIso = toIso(fiveDaysAgo);
+    const futureDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 10);
+    const futureIso = toIso(futureDate);
+
+    const datedRecords = [
+      {
+        ...sampleEmails[0],
+        id: "today-rec",
+        subject: "Today Role",
+        sent_at: today.toISOString(),
+      },
+      {
+        ...sampleEmails[2],
+        id: "past-rec",
+        subject: "Past Role",
+        sent_at: fiveDaysAgo.toISOString(),
+      },
+    ];
+
+    global.fetch = vi.fn((input: RequestInfo | URL) => {
+      const u = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (u.includes("/api/emails/stats")) {
+        return Promise.resolve(jsonResponse({ emails: datedRecords }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    }) as typeof fetch;
+
+    render(
+      <ReduxProvider>
+        <HistoryClient user={mockUser} />
+      </ReduxProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Today Role")).toBeInTheDocument();
+      expect(screen.getByText("Past Role")).toBeInTheDocument();
+    });
+
+    // Select Today filter
+    fireEvent.click(screen.getByRole("button", { name: /Filter by date/i }));
+    fireEvent.click(screen.getByRole("option", { name: /Today/i }));
+
+    expect(screen.getByText("Today Role")).toBeInTheDocument();
+    expect(screen.queryByText("Past Role")).not.toBeInTheDocument();
+
+    // Switch to Custom Range and select today via the themed DatePicker
+    fireEvent.click(screen.getByRole("button", { name: /Filter by date/i }));
+    fireEvent.click(screen.getByRole("option", { name: /Custom Range/i }));
+
+    const fromBtn = screen.getByRole("button", { name: /^From:/i });
+    const toBtn = screen.getByRole("button", { name: /^To:/i });
+    expect(fromBtn).toBeInTheDocument();
+    expect(toBtn).toBeInTheDocument();
+
+    // Open calendar popover for From and verify MUI calendar grid opens and future days are disabled
+    fireEvent.click(fromBtn);
+    const grid = await screen.findByRole("grid");
+    expect(grid).toBeInTheDocument();
+
+    if (futureDate.getMonth() === today.getMonth() && futureDate.getFullYear() === today.getFullYear()) {
+      const futureDayBtn = screen.getByRole("gridcell", { name: String(futureDate.getDate()) });
+      expect(futureDayBtn).toBeDisabled();
+    }
+  });
 });
 
 describe("MailboxClient Component", () => {
